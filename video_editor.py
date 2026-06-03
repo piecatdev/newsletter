@@ -16,6 +16,14 @@ from moviepy import (
 # Helpers before main functionality
 # Cropping function
 
+def close_clip_safely(clip):
+    if clip is None:
+        return
+    try:
+        clip.close()
+    except Exception:
+        pass
+
 def resize_and_crop(clip, target_w, target_h):
     """
     Resizes the clip to fill the target dimensions while maintaining aspect ratio,
@@ -365,7 +373,12 @@ class VideoCompositor:
 
     def render(self, output_path, fps=24):
         final_video = CompositeVideoClip(self.elements, size=self.base_clip.size)
-        final_video.write_videofile(output_path, fps=fps, codec='libx264', audio_codec='aac', threads=1)
+        try:
+            final_video.write_videofile(output_path, fps=fps, codec='libx264', audio_codec='aac', threads=1)
+        finally:
+            close_clip_safely(final_video)
+            for clip in self.elements:
+                close_clip_safely(clip)
 
 # --- New Story Sequencer ---
 class StorySequencer:
@@ -429,7 +442,11 @@ class StorySequencer:
             if image_path and os.path.exists(image_path):
                 raw_clip = ImageClip(image_path)
             elif video_path and os.path.exists(video_path):
-                raw_clip = ImageClip(VideoFileClip(video_path).get_frame(0))
+                source_clip = VideoFileClip(video_path)
+                try:
+                    raw_clip = ImageClip(source_clip.get_frame(0))
+                finally:
+                    close_clip_safely(source_clip)
             else:
                 print("Skipping scene: No visual source available for static mode.")
                 return
@@ -678,13 +695,19 @@ class StorySequencer:
         final_movie = CompositeVideoClip([bg] + self.clips)
         
         print(f"Rendering full story to {output_path} (Duration: {total_duration:.2f}s)...")
-        final_movie.write_videofile(
-            output_path, 
-            fps=fps, 
-            codec='libx264', 
-            audio_codec='aac',
-            threads=1
-        )
+        try:
+            final_movie.write_videofile(
+                output_path, 
+                fps=fps, 
+                codec='libx264', 
+                audio_codec='aac',
+                threads=1
+            )
+        finally:
+            close_clip_safely(final_movie)
+            close_clip_safely(bg)
+            for clip in self.clips:
+                close_clip_safely(clip)
         print("Story render complete!")
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from pydub import AudioSegment
 # Constants
 DEFAULT_VOICE_ID = "b8jhBTcGAq4kQGWmKprT" 
 ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+REQUEST_TIMEOUT = (10, 180)
 
 load_dotenv()
 
@@ -139,7 +140,7 @@ def generate_speech(
 
     try:
         # 4. Call API
-        response = requests.post(url, json=data, headers=headers)
+        response = requests.post(url, json=data, headers=headers, timeout=REQUEST_TIMEOUT)
         
         if response.status_code == 200:
             # 5. Save Audio to Temp File

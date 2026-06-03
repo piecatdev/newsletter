@@ -33,6 +33,24 @@ GEN_AUDIO_DIR = "generated_audio"
 OUTPUT_VIDEO_DIR = "output_videos"
 DEFAULT_RES = [1920, 1080]
 
+def get_float(scene, key, default):
+    value = scene.get(key, default)
+    if value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+def get_int(scene, key, default):
+    value = scene.get(key, default)
+    if value == "":
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
 def load_config(config_path):
     """
     Loads configuration from JSON or Excel.
@@ -143,16 +161,19 @@ def run_content_generation(config):
                 
             # Validation: Audio longer than Video?
             if audio_duration > 0:
+                vid_duration = None
                 try:
                     with VideoFileClip(source_video) as clip:
                         vid_duration = clip.duration
-                    
-                    if audio_duration > vid_duration:
-                        print(f"  [CRITICAL ERROR] Audio ({audio_duration:.2f}s) is longer than input video ({vid_duration:.2f}s).")
-                        print("  Stopping execution as requested.")
-                        sys.exit(1) 
                 except Exception as e:
                     print(f"  [Error] Could not validate video duration: {e}")
+                    continue
+
+                if vid_duration is not None and audio_duration > vid_duration:
+                    print(f"  [CRITICAL ERROR] Audio ({audio_duration:.2f}s) is longer than input video ({vid_duration:.2f}s).")
+                    raise ValueError(
+                        f"Audio for '{item_name}' ({audio_duration:.2f}s) is longer than input video ({vid_duration:.2f}s)."
+                    )
 
         else:
             # --- Case B: AI Generation ---
@@ -285,8 +306,7 @@ def run_editor(config):
         if not trans_audio:
             trans_audio = "testing_tools/transition_sound.mp3"
             
-        cut_time = scene.get("transition_cut_time")
-        cut_time = float(cut_time) if cut_time else 0.5
+        cut_time = get_float(scene, "transition_cut_time", 0.5)
         
         # Ensure we capture a custom logo path if available, or default to "logo.png"
         raw_logo_path = str(scene.get("logo_path", "logo.png")).strip()
@@ -313,12 +333,13 @@ def run_editor(config):
             effects_duration=float(scene.get("effects_duration", 0.5)),
             text_direction=scene.get("text_direction", "bottom"), # Changed default to bottom for the news ticker
             audio_path=audio_path,
+            image_path=scene.get("image_path"),
             ui_style=str(scene.get("ui_style", "box")), # Defaults to the new box template
-            box_width_pct=float(scene.get("box_width_pct", 0.88)),
-            box_bottom_margin=int(scene.get("box_bottom_margin", 35)),
-            title_size=int(scene.get("title_size", 48)),
-            caption_size=int(scene.get("caption_size", 40)),
-            box_padding=int(scene.get("box_padding", 20)),
+            box_width_pct=get_float(scene, "box_width_pct", 0.88),
+            box_bottom_margin=get_int(scene, "box_bottom_margin", 35),
+            title_size=get_int(scene, "title_size", 48),
+            caption_size=get_int(scene, "caption_size", 40),
+            box_padding=get_int(scene, "box_padding", 20),
             transition_video_path=trans_path,
             transition_cut_time=cut_time,
             transition_audio_path=trans_audio,

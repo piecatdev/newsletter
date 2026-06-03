@@ -4,17 +4,68 @@ import requests
 import mimetypes
 from dotenv import load_dotenv
 import logging as log 
+import re
 
 
 DEFAULT_VISION_ENDPOINT = "openrouter/router/vision"
 DEFAULT_VISION_MODEL = "google/gemini-2.5-flash" 
 DEFAULT_VIDEO_ENDPOINT = "fal-ai/ltx-2.3/image-to-video/fast"
+REQUEST_TIMEOUT = (10, 180)
+ALLOWED_DURATIONS = [6, 8, 10, 12, 14, 16, 18, 20]
+SAFE_FALLBACK_PROMPT = (
+    "Animate only the visible subject in the provided image with subtle realistic camera motion. "
+    "Keep the same objects, people, setting, colors, logos, and text exactly as shown. "
+    "Do not introduce new objects, new people, new locations, or fictional details."
+)
 
 
 DEFAULT_VOICE_ID = "b8jhBTcGAq4kQGWmKprT" 
 ELEVENLABS_TTS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
 
 load_dotenv()
+
+def build_vision_prompt(user_hint=None):
+    prompt = (
+        "Create a concise prompt for an image-to-video model using ONLY what is visible in the image. "
+        "Do not infer brands, locations, events, identities, materials, prices, dates, people, or context unless clearly visible. "
+        "Do not add new objects, new people, extra hands, extra text, labels, logos, backgrounds, props, or decorations. "
+        "Prefer subtle realistic motion: gentle camera movement, light parallax, natural reflections, and stable framing. "
+        "If a detail is uncertain, describe it generically as 'the visible subject'. "
+        "Output only the final prompt in English, maximum 45 words."
+    )
+    if user_hint:
+        prompt += (
+            "\nUser instruction to respect only if it does not require inventing unseen content: "
+            f"{user_hint}"
+        )
+    return prompt
+
+def sanitize_generated_prompt(generated_prompt):
+    if not generated_prompt:
+        return SAFE_FALLBACK_PROMPT
+
+    text = " ".join(str(generated_prompt).split())
+    forbidden_patterns = [
+        r"\b(add|adds|adding|introduce|introduces|create|creates|spawn|appears|emerge|materialize)\b",
+        r"\bnew (object|objects|person|people|character|characters|background|scene|location|logo|text)\b",
+        r"\bfictional\b",
+    ]
+    if len(text.split()) > 70 or any(re.search(pattern, text, re.IGNORECASE) for pattern in forbidden_patterns):
+        log.warning("Vision prompt looked unsafe or too verbose; using conservative fallback.")
+        return SAFE_FALLBACK_PROMPT
+
+    return text
+
+def normalize_duration(duration):
+    try:
+        duration = int(round(float(duration)))
+    except (TypeError, ValueError):
+        duration = 6
+
+    for allowed in ALLOWED_DURATIONS:
+        if duration <= allowed:
+            return allowed
+    return ALLOWED_DURATIONS[-1]
 
 def generate_video_single(image_path, duration, output_path, prompt=None, model_endpoint=DEFAULT_VIDEO_ENDPOINT, test_mode = False):
     """
@@ -34,19 +85,10 @@ def generate_video_single(image_path, duration, output_path, prompt=None, model_
         log.info("  [2/4] Analyzing image with Vision model...")
         
         # Construct request for vision model
-        vision_prompt = (
-            "Based on this image high-quality prompt for an 8s video generation model. "
-            "Be succint, not verbose; A good prompt should ideally be short"
-            "The video should be a simple animation of the image"
-            "Showcase items in frame, do not add any new items or people."
-            "Output ONLY the final video generation prompt, nothing else."
-        )
+        vision_prompt = build_vision_prompt(prompt)
         
         # add hint
         if not test_mode:
-            if prompt:
-                vision_prompt += f" \nIMPORTANT style/context instruction: {prompt}"
-
             vision_result = fal_client.subscribe(
                 DEFAULT_VISION_ENDPOINT,
                 arguments={
@@ -58,12 +100,8 @@ def generate_video_single(image_path, duration, output_path, prompt=None, model_
             print(vision_result)
         
         # Extract the generated text
-            generated_prompt = vision_result.get('output', '').strip()
+            generated_prompt = sanitize_generated_prompt(vision_result.get('output', '').strip())
             log.info(f"  --> Generated Prompt: \"{generated_prompt}\"")
-
-            if not generated_prompt:
-                log.error("  Error: Vision model returned empty prompt. Using fallback.")
-                generated_prompt = "A cinematic video of this scene, high quality, 4k"
 
         # Video Generation
         log.info(f"  [3/4] Generating video using {model_endpoint}...")
@@ -71,11 +109,7 @@ def generate_video_single(image_path, duration, output_path, prompt=None, model_
         result = None
 
         if not test_mode:
-
-            while (duration in [6, 8, 10, 12, 14, 16, 18, 20]) == False:
-                duration += 1
-                if duration > 20:
-                    duration = 20
+            duration = normalize_duration(duration)
 
         
             video_handler = fal_client.submit(
@@ -113,6 +147,7 @@ def generate_video_single(image_path, duration, output_path, prompt=None, model_
 def mass_generation(
     image_dict, 
     duration = 5,
+    output_dir = "generated_videos",
     model_endpoint = DEFAULT_VIDEO_ENDPOINT, 
     test_mode = False):
     """
@@ -125,7 +160,7 @@ def mass_generation(
         image_dict (dict): { "path/to/image.jpg": "Optional hint (or None)" }
         model_endpoint (str): The video generation model endpoint.
         duration (str): Duration (e.g., "5s"). Different models have different options, so check documentation.
-        download_path (str): Folder to save downloaded videos.
+        output_dir (str): Folder to save downloaded videos.
     """
     
     if not os.environ.get("FAL_KEY"):
@@ -133,9 +168,21 @@ def mass_generation(
         return
 
     total = len(image_dict)
+    if not os.path.exists(output_dir):
+        os.makedirs(output_dir)
     
     for i, (image_path, user_hint) in enumerate(image_dict.items(), 1):
-        generate_video_single(image_path, user_hint, duration, output_path, model_endpoint=model_endpoint, test_mode=False)
+        base_name = os.path.splitext(os.path.basename(image_path))[0]
+        output_path = os.path.join(output_dir, f"{base_name}_video.mp4")
+        log.info(f"Generating {i}/{total}: {output_path}")
+        generate_video_single(
+            image_path=image_path,
+            duration=duration,
+            output_path=output_path,
+            prompt=user_hint,
+            model_endpoint=model_endpoint,
+            test_mode=test_mode
+        )
         
     return 
 
@@ -143,7 +190,7 @@ def mass_generation(
 def download_video(url, output_path):
     """Downloads video directly to a specific file path."""
     try:
-        response = requests.get(url, stream=True)
+        response = requests.get(url, stream=True, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         
         with open(output_path, 'wb') as f:

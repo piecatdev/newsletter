@@ -1,0 +1,12 @@
+fal-client
+google-api-python-client
+google-auth
+google-auth-oauthlib
+imageio
+moviepy
+numpy
+openpyxl
+pandas
+pydub
+python-dotenv
+requests

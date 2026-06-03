@@ -16,6 +16,39 @@ IMAGE_INPUT_DIR = "image_input"
 VIDEO_INPUT_DIR = "video_input"
 OUTPUT_VIDEO = "final_story.mp4"
 
+REQUEST_TIMEOUT = (10, 120)
+
+def parse_bool(value, default=False):
+    """Normalizes Excel, numeric, and string values into reliable booleans."""
+    if pd.isna(value):
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "y", "si", "s"}:
+            return True
+        if normalized in {"false", "0", "no", "n", ""}:
+            return False
+    return default
+
+def parse_float(value, default):
+    """Safely parses optional numeric Excel cells while preserving a fallback."""
+    if pd.isna(value) or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+def safe_filename_stem(value):
+    """Sanitizes spreadsheet item names before using them as local filenames."""
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1F]', "_", str(value).strip())
+    stem = re.sub(r"\s+", " ", stem).strip(" .")
+    return stem or "asset"
+
 def get_google_drive_direct_link(url):
     """Converts a Google Drive view link to a direct download link."""
     if "drive.google.com" in url:
@@ -32,11 +65,14 @@ def download_asset(url, folder, item_name):
     Renames it to item_name, preserving or guessing the extension.
     """
     try:
+        if not os.path.exists(folder):
+            os.makedirs(folder)
+
         # Normalize URL (Handle Google Drive)
         direct_url = get_google_drive_direct_link(url)
         
         print(f"  Downloading: {item_name} from {url[:30]}...")
-        response = requests.get(direct_url, stream=True)
+        response = requests.get(direct_url, stream=True, timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         
         # Determine Extension
@@ -51,7 +87,7 @@ def download_asset(url, folder, item_name):
             if not ext: ext = '.mp4' # Blind fallback
 
         # Construct local path
-        filename = f"{item_name}{ext}"
+        filename = f"{safe_filename_stem(item_name)}{ext}"
         file_path = os.path.join(folder, filename)
         
         # Save
@@ -85,9 +121,10 @@ def prepare_pipeline_config(spreadsheet_path):
         # 1. Determine Download Source
         video_link = str(row.get('video_link', '')) if not pd.isna(row.get('video_link')) else ''
         image_link = str(row.get('image_link', '')) if not pd.isna(row.get('image_link')) else ''
-        only_video = bool(row.get('only_video', False))
+        only_video = parse_bool(row.get('only_video', False))
         
         local_path = None
+        filename = safe_filename_stem(item_name)
         target_folder = IMAGE_INPUT_DIR
         is_video_asset = False
         
@@ -112,7 +149,14 @@ def prepare_pipeline_config(spreadsheet_path):
 
         # 2. Download File
         if download_url:
-            local_path, filename = download_asset(download_url, target_folder, item_name)
+            downloaded = download_asset(download_url, target_folder, item_name)
+            if not downloaded:
+                print(f"  [Skipping] Could not download asset for {item_name}.")
+                continue
+            local_path, filename = downloaded
+        else:
+            print(f"  [Skipping] No video_link or image_link found for {item_name}.")
+            continue
 
         print(local_path)
         print(filename)
@@ -124,10 +168,10 @@ def prepare_pipeline_config(spreadsheet_path):
             "caption": str(row.get('caption', '')) if not pd.isna(row.get('caption')) else "",
             "video_hint": str(row.get('video_hint', '')) if not pd.isna(row.get('video_hint')) else "",
             "text_direction": str(row.get('text_direction', 'left')),
-            "effects_duration": float(row.get('effects_duration', 0.5)),
-            "video_redo": bool(row.get('video_redo', False)),
-            "tts": bool(row.get('tts', False)),
-            "tts_redo": bool(row.get('tts_redo', False)),
+            "effects_duration": parse_float(row.get('effects_duration', 0.5), 0.5),
+            "video_redo": parse_bool(row.get('video_redo', False)),
+            "tts": parse_bool(row.get('tts', False)),
+            "tts_redo": parse_bool(row.get('tts_redo', False)),
             "only_video": only_video
         }
         
@@ -195,7 +239,7 @@ def run_workflow():
                         raise Exception("No valid video found")
 
                     # Step 5: Send Success Email
-                    if os.path.exists(OUTPUT_VIDEO):
+                    if final_name and os.path.exists(final_name):
                         print("Sending success email with attachment...")
                         send_custom_email(
                             client_email,
